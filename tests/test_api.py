@@ -21,6 +21,7 @@ def client(monkeypatch):
     monkeypatch.setattr(app_module, "SUPABASE_JWT_SECRET", TEST_SECRET)
     monkeypatch.setattr(app_module, "SUPABASE_URL", "https://test.supabase.co")
     monkeypatch.setattr(app_module, "SUPABASE_SERVICE_KEY", "service-key")
+    monkeypatch.setattr(app_module, "_FACTOR_COLUMNS_AVAILABLE", None)
     app_module.app.config["TESTING"] = True
     return app_module.app.test_client()
 
@@ -317,3 +318,221 @@ def test_auth_garbage_token_returns_401_json(client):
     assert resp.status_code == 401
     data = resp.get_json()
     assert data["error"] == "token_invalid"
+
+
+# --- Candling Factors & Pre/Post-Migration Compatibility Tests ---
+
+def _mock_model_prediction(monkeypatch, *, confidence=91.23, low_confidence=False, day="Day 14"):
+    monkeypatch.setattr(app_module, "model_is_ready", lambda: True)
+    monkeypatch.setattr(
+        app_module,
+        "_predict_from_bytes",
+        lambda b: {
+            "predicted_day": None if low_confidence else day,
+            "raw_predicted_day": day,
+            "development_stage": None if low_confidence else "Mid Embryonic Development",
+            "confidence": confidence,
+            "confidence_raw": confidence / 100.0,
+            "low_confidence": low_confidence,
+            "status": (
+                "Low confidence — please recapture the egg image under better candling conditions."
+                if low_confidence
+                else "Prediction successful"
+            ),
+            "top_predictions": [{"day": day, "confidence": confidence}],
+        },
+    )
+
+
+def test_analyze_accepts_valid_and_invalid_factor_enums(client, monkeypatch):
+    _mock_model_prediction(monkeypatch)
+    inserted_rows = []
+
+    def fake_post(url, **kwargs):
+        if "/storage/" in url:
+            return _Resp({})
+        if "/rest/v1/egg_scans" in url:
+            inserted_rows.append(kwargs["json"])
+            return _Resp([{**kwargs["json"], "id": 11, "created_at": "2026-10-08T12:00:00+00:00"}])
+        raise AssertionError(f"unexpected POST {url}")
+
+    monkeypatch.setattr(app_module.requests, "post", fake_post)
+
+    # Valid values
+    resp = client.post(
+        "/api/analyze",
+        json={
+            "image": _image_b64(),
+            "shell_color": "Dark Brown",
+            "shell_thickness": "thick",
+            "light_condition": "normal",
+        },
+        headers=_auth(),
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["factors"]["shell_color"] == "dark_brown"
+    assert data["factors"]["shell_thickness"] == "thick"
+    assert data["factors"]["light_condition"] == "optimal"
+    assert data["factors"]["image_metrics"]["light_input"] == "normal"
+    assert inserted_rows[-1]["shell_color"] == "dark_brown"
+    assert inserted_rows[-1]["shell_thickness"] == "thick"
+
+    # Invalid values fall back safely to defaults (never 400)
+    resp_bad = client.post(
+        "/api/analyze",
+        json={
+            "image": _image_b64(),
+            "shell_color": "neon_blue",
+            "shell_thickness": "paper",
+            "light_condition": "laser",
+        },
+        headers=_auth(),
+    )
+    assert resp_bad.status_code == 200
+    bad_data = resp_bad.get_json()
+    assert bad_data["factors"]["shell_color"] == "unknown"
+    assert bad_data["factors"]["shell_thickness"] == "unknown"
+    assert bad_data["factors"]["image_metrics"]["light_input"] == "auto"
+
+
+def test_analyze_missing_column_fallback_and_caching(client, monkeypatch):
+    """Pre-migration DB (PGRST204) retries without new columns, caches flag, and returns factors."""
+    import requests as req_lib
+
+    _mock_model_prediction(monkeypatch, confidence=68.0, low_confidence=False)
+    insert_payloads = []
+
+    def fake_post(url, **kwargs):
+        if "/storage/" in url:
+            return _Resp({})
+        if "/rest/v1/egg_scans" in url:
+            payload = kwargs["json"]
+            insert_payloads.append(payload)
+            if "shell_color" in payload:
+                err_resp = _Resp(
+                    {"code": "PGRST204", "message": "Could not find the 'shell_color' column"},
+                    status=400,
+                )
+                err_resp.text = '{"code":"PGRST204","message":"Could not find the \'shell_color\' column"}'
+                raise req_lib.HTTPError("400 Client Error", response=err_resp)
+            return _Resp([{**payload, "id": 12, "created_at": "2026-10-08T12:00:00+00:00"}])
+        raise AssertionError(f"unexpected POST {url}")
+
+    monkeypatch.setattr(app_module.requests, "post", fake_post)
+
+    # First call: tries with factor columns -> gets PGRST204 -> retries without -> succeeds
+    resp1 = client.post(
+        "/api/analyze",
+        json={"image": _image_b64(), "shell_color": "brown", "shell_thickness": "thick"},
+        headers=_auth(),
+    )
+    assert resp1.status_code == 200
+    data1 = resp1.get_json()
+    assert data1["factors"]["shell_color"] == "brown"
+    assert data1["factors"]["shell_thickness"] == "thick"
+    assert len(data1["recommendations"]) >= 1
+    assert any("dense or dark" in w.lower() for w in data1["warnings"])
+    assert len(insert_payloads) == 2
+    assert "shell_color" in insert_payloads[0]
+    assert "shell_color" not in insert_payloads[1]
+    assert app_module._FACTOR_COLUMNS_AVAILABLE is False
+
+    # Second call: cached flag skips straight to base insert (no extra retry)
+    resp2 = client.post(
+        "/api/analyze",
+        json={"image": _image_b64(), "shell_color": "white"},
+        headers=_auth(),
+    )
+    assert resp2.status_code == 200
+    assert len(insert_payloads) == 3
+    assert "shell_color" not in insert_payloads[2]
+
+
+def test_analyze_factor_recommendations_and_low_confidence_preserved(client, monkeypatch):
+    # Low-confidence prediction on an overexposed thin-shell image
+    _mock_model_prediction(monkeypatch, confidence=42.5, low_confidence=True, day="Day 7")
+
+    def fake_post(url, **kwargs):
+        if "/storage/" in url:
+            return _Resp({})
+        if "/rest/v1/egg_scans" in url:
+            return _Resp([{**kwargs["json"], "id": 13, "created_at": "2026-10-08T12:00:00+00:00"}])
+        raise AssertionError(f"unexpected POST {url}")
+
+    monkeypatch.setattr(app_module.requests, "post", fake_post)
+
+    resp = client.post(
+        "/api/analyze",
+        json={
+            "image": _image_b64(brightness=254),
+            "shell_color": "white",
+            "shell_thickness": "thin",
+        },
+        headers=_auth(),
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    # Low confidence behavior untouched
+    assert data["low_confidence"] is True
+    assert data["predicted_day"] is None
+    assert data["raw_predicted_day"] == "Day 7"
+    assert data["stage"] is None
+    assert data["confidence"] == pytest.approx(42.5)
+    # Overexposure + thin shell recommendations included
+    assert data["factors"]["light_condition"] == "overexposed"
+    assert any("glare" in r.lower() for r in data["recommendations"])
+    assert any("light bleed" in r.lower() for r in data["recommendations"])
+    assert "low confidence" in data["warning"].lower()
+
+
+def test_analyze_low_light_recommendation(client, monkeypatch):
+    _mock_model_prediction(monkeypatch, confidence=85.0, low_confidence=False)
+
+    def fake_post(url, **kwargs):
+        if "/storage/" in url:
+            return _Resp({})
+        if "/rest/v1/egg_scans" in url:
+            return _Resp([{**kwargs["json"], "id": 14, "created_at": "2026-10-08T12:00:00+00:00"}])
+        raise AssertionError(f"unexpected POST {url}")
+
+    monkeypatch.setattr(app_module.requests, "post", fake_post)
+
+    resp = client.post(
+        "/api/analyze",
+        json={"image": _image_b64(brightness=25)},
+        headers=_auth(),
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["factors"]["light_condition"] == "low"
+    assert any("stronger or closer" in r.lower() for r in data["recommendations"])
+
+
+def test_logs_pre_migration_row_defaults(client, monkeypatch):
+    legacy_row = {
+        "id": 99,
+        "image_url": "https://x/storage/v1/object/public/egg-images/Day_5/legacy.jpg",
+        "predicted_day": "Day 5",
+        "stage": "Early Vascular Development",
+        "confidence": 82.0,
+        "top_predictions": [{"day": "Day 5", "confidence": 82.0}],
+        "low_confidence": False,
+        "warning": None,
+        "is_archived": False,
+        "created_at": "2026-10-01T08:00:00+00:00",
+    }
+    monkeypatch.setattr(
+        app_module.requests,
+        "get",
+        lambda url, **kwargs: _Resp([legacy_row], headers={"Content-Range": "0-0/1"}),
+    )
+
+    resp = client.get("/api/logs", headers=_auth())
+    assert resp.status_code == 200
+    log = resp.get_json()["logs"][0]
+    assert log["shell_color"] == "unknown"
+    assert log["shell_thickness"] == "unknown"
+    assert log["light_condition"] is None
+    assert log["image_metrics"] == {}
+    assert log["factors"]["shell_color"] == "unknown"
