@@ -5,11 +5,13 @@ import {
   ArrowUpRight,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileText,
   HelpCircle,
-  Info,
   Lightbulb,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Upload,
   VideoOff,
@@ -18,6 +20,14 @@ import gsap from 'gsap'
 import { useGSAP } from '@gsap/react'
 
 import { api } from '../lib/api'
+import {
+  LIGHT_INPUT_OPTIONS,
+  SHELL_COLOR_OPTIONS,
+  SHELL_THICKNESS_OPTIONS,
+  extractFactors,
+  formatFactorLabel,
+  formatLightBadgeText,
+} from '../lib/factors'
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -55,6 +65,39 @@ export default function Dashboard() {
   const [result, setResult] = React.useState(null)
   const [analyzing, setAnalyzing] = React.useState(false)
   const [error, setError] = React.useState('')
+
+  const [conditionsOpen, setConditionsOpen] = React.useState(false)
+  const [candlingConditions, setCandlingConditions] = React.useState(() => {
+    const defaults = {
+      shell_color: 'unknown',
+      shell_thickness: 'unknown',
+      light_condition: 'auto',
+    }
+    try {
+      const saved = localStorage.getItem('candoler_candling_conditions')
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (parsed && typeof parsed === 'object') {
+          return {
+            shell_color: parsed.shell_color || 'unknown',
+            shell_thickness: parsed.shell_thickness || 'unknown',
+            light_condition: parsed.light_condition || 'auto',
+          }
+        }
+      }
+    } catch {}
+    return defaults
+  })
+
+  function updateCondition(field, value) {
+    setCandlingConditions((prev) => {
+      const next = { ...prev, [field]: value }
+      try {
+        localStorage.setItem('candoler_candling_conditions', JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }
 
   // Staggered entrance animation for cards
   useGSAP(
@@ -192,7 +235,11 @@ export default function Dashboard() {
     setError('')
     setAnalyzing(true)
     try {
-      const res = await api.analyze(dataUrl)
+      const res = await api.analyze(dataUrl, {
+        shell_color: candlingConditions.shell_color,
+        shell_thickness: candlingConditions.shell_thickness,
+        light_condition: candlingConditions.light_condition,
+      })
       setResult(res)
     } catch (err) {
       const msg = (err && err.message) || 'Analysis failed.'
@@ -254,7 +301,25 @@ export default function Dashboard() {
 
   const lowConfidence = Boolean(result && result.low_confidence)
   const warnings = (result && result.warnings) || []
-  const showWarning = Boolean(result) && (lowConfidence || warnings.length > 0)
+  const recommendations = (result && result.recommendations) || []
+  const advisoryItems = React.useMemo(() => {
+    const items = []
+    if (lowConfidence) {
+      items.push(
+        result?.status ||
+          'Lighting is sub-optimal for high confidence. Improve candling light angle and recapture.',
+      )
+    }
+    for (const entry of [...recommendations, ...warnings]) {
+      if (entry && !items.includes(entry)) {
+        items.push(entry)
+      }
+    }
+    return items
+  }, [lowConfidence, result, recommendations, warnings])
+  const showWarning = Boolean(result) && (lowConfidence || advisoryItems.length > 0)
+  const resultFactors = React.useMemo(() => extractFactors(result), [result])
+  const lightBadgeText = formatLightBadgeText(resultFactors)
 
   // Derived display values
   const confidence =
@@ -275,21 +340,22 @@ export default function Dashboard() {
     ? [result.date_display, result.time_display].filter(Boolean).join(' — ')
     : '—'
 
-  // Ranked predictions
-  const topFive = (result?.top_predictions || []).slice(0, 5)
-  const sparkValues = topFive.length
-    ? topFive.map((item) => Number(item.confidence) || 0)
-    : [0, 0, 0, 0, 0]
-  const sparkLabels = topFive.length
-    ? topFive.map((item) => item.day || '')
-    : ['', '', '', '', '']
-  const pillItems = topFive.length
-    ? topFive.map((item, i) => ({
+  // Ranked predictions (API returns top 3)
+  const topPredictions = (result?.top_predictions || []).slice(0, 5)
+  const rankedCount = topPredictions.length || 3
+  const sparkValues = topPredictions.length
+    ? topPredictions.map((item) => Number(item.confidence) || 0)
+    : [0, 0, 0]
+  const sparkLabels = topPredictions.length
+    ? topPredictions.map((item) => item.day || '')
+    : ['', '', '']
+  const pillItems = topPredictions.length
+    ? topPredictions.map((item, i) => ({
         label: String(item.day || '').replace(/[^0-9]/g, '') || String(i + 1),
         value: Number(item.confidence) || 0,
         caption: `${item.day}: ${Number(item.confidence).toFixed(2)}%`,
       }))
-    : Array.from({ length: 5 }, (_, i) => ({
+    : Array.from({ length: 3 }, (_, i) => ({
         label: String(i + 1),
         value: 0,
         caption: 'Awaiting analysis',
@@ -470,11 +536,103 @@ export default function Dashboard() {
                 </div>
               </div>
 
+              {/* Collapsible Candling Conditions strip */}
+              <div className="rounded-lg border border-border bg-muted/30">
+                <button
+                  type="button"
+                  onClick={() => setConditionsOpen((open) => !open)}
+                  aria-expanded={conditionsOpen}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-foreground hover:bg-accent/40 rounded-lg transition-colors"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <SlidersHorizontal className="size-3.5 text-primary shrink-0" />
+                    <span className="font-semibold">Candling Conditions</span>
+                    <span className="text-[11px] text-muted-foreground truncate hidden sm:inline">
+                      Shell: {formatFactorLabel(candlingConditions.shell_color)} &middot; Thickness:{' '}
+                      {formatFactorLabel(candlingConditions.shell_thickness)} &middot; Light:{' '}
+                      {formatFactorLabel(candlingConditions.light_condition, 'Auto')}
+                    </span>
+                  </span>
+                  {conditionsOpen ? (
+                    <ChevronUp className="size-3.5 text-muted-foreground shrink-0" />
+                  ) : (
+                    <ChevronDown className="size-3.5 text-muted-foreground shrink-0" />
+                  )}
+                </button>
+
+                {conditionsOpen && (
+                  <div className="px-3 pb-3 pt-1.5 border-t border-border/60 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="candling-shell-color"
+                        className="text-[11px] font-medium text-muted-foreground block"
+                      >
+                        Shell Color
+                      </label>
+                      <select
+                        id="candling-shell-color"
+                        value={candlingConditions.shell_color}
+                        onChange={(e) => updateCondition('shell_color', e.target.value)}
+                        className="w-full text-sm sm:text-xs h-9 sm:h-8 rounded-md border border-border bg-background px-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {SHELL_COLOR_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="candling-shell-thickness"
+                        className="text-[11px] font-medium text-muted-foreground block"
+                      >
+                        Shell Thickness
+                      </label>
+                      <select
+                        id="candling-shell-thickness"
+                        value={candlingConditions.shell_thickness}
+                        onChange={(e) => updateCondition('shell_thickness', e.target.value)}
+                        className="w-full text-sm sm:text-xs h-9 sm:h-8 rounded-md border border-border bg-background px-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {SHELL_THICKNESS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="candling-light-source"
+                        className="text-[11px] font-medium text-muted-foreground block"
+                      >
+                        Light Source
+                      </label>
+                      <select
+                        id="candling-light-source"
+                        value={candlingConditions.light_condition}
+                        onChange={(e) => updateCondition('light_condition', e.target.value)}
+                        className="w-full text-sm sm:text-xs h-9 sm:h-8 rounded-md border border-border bg-background px-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {LIGHT_INPUT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Ranked sparkline */}
               <div className="pt-2">
                 <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
                   <span>Ranked prediction distribution</span>
-                  <span className="font-mono">Top 5 classes</span>
+                  <span className="font-mono">Top {rankedCount} classes</span>
                 </div>
                 <AreaChart data={sparkValues} labels={sparkLabels} height={96} />
               </div>
@@ -521,16 +679,19 @@ export default function Dashboard() {
               {showWarning && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 dark:bg-amber-500/15 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
                   <Lightbulb className="size-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
-                  <div className="space-y-0.5">
+                  <div className="space-y-1">
                     <p className="font-semibold text-amber-950 dark:text-amber-100">
                       Candling Recommendation
                     </p>
-                    <p className="leading-relaxed opacity-90">
-                      {lowConfidence
-                        ? result?.status ||
-                          'Lighting is sub-optimal for high confidence. Improve candling light angle and recapture.'
-                        : warnings.join(' ')}
-                    </p>
+                    {advisoryItems.length <= 1 ? (
+                      <p className="leading-relaxed opacity-90">{advisoryItems[0]}</p>
+                    ) : (
+                      <ul className="list-disc pl-4 space-y-0.5 leading-relaxed opacity-90">
+                        {advisoryItems.map((msg, idx) => (
+                          <li key={idx}>{msg}</li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </div>
               )}
@@ -586,6 +747,30 @@ export default function Dashboard() {
 
                   {/* Ranked pills */}
                   <BarPillChart items={pillItems} />
+
+                  {/* Detected & entered candling factor badges */}
+                  {result &&
+                    (lightBadgeText ||
+                      resultFactors.shell_color !== 'unknown' ||
+                      resultFactors.shell_thickness !== 'unknown') && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {lightBadgeText && (
+                          <Badge variant="outline" className="text-[11px] font-normal">
+                            {lightBadgeText}
+                          </Badge>
+                        )}
+                        {resultFactors.shell_color !== 'unknown' && (
+                          <Badge variant="secondary" className="text-[11px] font-normal">
+                            Shell: {formatFactorLabel(resultFactors.shell_color)}
+                          </Badge>
+                        )}
+                        {resultFactors.shell_thickness !== 'unknown' && (
+                          <Badge variant="secondary" className="text-[11px] font-normal">
+                            Thickness: {formatFactorLabel(resultFactors.shell_thickness)}
+                          </Badge>
+                        )}
+                      </div>
+                    )}
 
                   {/* Metadata breakdown */}
                   <div className="rounded-lg border border-border divide-y divide-border text-xs">
@@ -737,9 +922,8 @@ export default function Dashboard() {
 
               <p className="text-xs text-muted-foreground leading-relaxed">
                 {showWarning
-                  ? lowConfidence
-                    ? 'Tip: Adjust light focus and recapture for higher optical confidence.'
-                    : warnings.join(' ')
+                  ? advisoryItems[0] ||
+                    'Tip: Adjust light focus and recapture for higher optical confidence.'
                   : result
                     ? 'Prediction recorded in local detection database.'
                     : 'Capture or candle an egg to record this session.'}

@@ -7,13 +7,24 @@ import {
   DialogTitle,
 } from './ui/dialog'
 import { Badge } from './ui/badge'
+import { extractFactors, formatFactorLabel } from '../lib/factors'
 
 export default function ImageModal({ item, onClose }) {
   if (!item) return null
 
+  const factors = extractFactors(item)
+  const metrics = factors.image_metrics || {}
+  const hasMetrics =
+    typeof metrics.mean_luminance === 'number' ||
+    typeof metrics.contrast_std === 'number' ||
+    typeof metrics.clipped_pct === 'number'
+  const preprocessingApplied = Array.isArray(metrics.preprocessing_applied)
+    ? metrics.preprocessing_applied
+    : []
+
   return (
     <Dialog open={Boolean(item)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="w-[calc(100%-1.5rem)] max-w-xl p-4 sm:p-6">
+      <DialogContent className="w-[calc(100%-1.5rem)] max-w-xl p-4 sm:p-6 max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <div className="flex items-center gap-2 pr-8 sm:pr-0">
             <DialogTitle className="truncate">Scan #{item.id}</DialogTitle>
@@ -32,6 +43,71 @@ export default function ImageModal({ item, onClose }) {
             alt={`Egg ${item.id}`}
             className="h-full w-full object-contain"
           />
+        </div>
+
+        {/* Candling Factors & Image Metrics */}
+        <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground">Candling Factors</span>
+            <div className="flex flex-wrap gap-1.5">
+              <Badge variant="outline" className="text-[11px] font-normal">
+                Light:{' '}
+                {factors.light_condition
+                  ? formatFactorLabel(factors.light_condition)
+                  : 'Not specified'}
+                {typeof factors.light_intensity_score === 'number'
+                  ? ` (${Math.round(factors.light_intensity_score)}%)`
+                  : ''}
+              </Badge>
+              <Badge variant="secondary" className="text-[11px] font-normal">
+                Shell: {formatFactorLabel(factors.shell_color)}
+              </Badge>
+              <Badge variant="secondary" className="text-[11px] font-normal">
+                Thickness: {formatFactorLabel(factors.shell_thickness)}
+              </Badge>
+            </div>
+          </div>
+
+          {hasMetrics && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-border/60 text-[11px]">
+              <div>
+                <span className="text-muted-foreground block">Luminance (L)</span>
+                <span className="font-mono font-medium text-foreground">
+                  {typeof metrics.mean_luminance === 'number'
+                    ? metrics.mean_luminance.toFixed(1)
+                    : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-muted-foreground block">Contrast (σ)</span>
+                <span className="font-mono font-medium text-foreground">
+                  {typeof metrics.contrast_std === 'number'
+                    ? metrics.contrast_std.toFixed(1)
+                    : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-muted-foreground block">Clipped</span>
+                <span className="font-mono font-medium text-foreground">
+                  {typeof metrics.clipped_pct === 'number'
+                    ? `${metrics.clipped_pct.toFixed(1)}%`
+                    : '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-muted-foreground block">Preprocessing</span>
+                <span className="font-mono font-medium text-foreground">
+                  {preprocessingApplied.length ? preprocessingApplied.join(', ') : 'None (raw)'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {item.warning && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300 pt-2 border-t border-border/60 leading-relaxed">
+              {item.warning}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 text-xs text-muted-foreground pt-2 border-t border-border/50">
