@@ -111,8 +111,14 @@ async function request(path, { method = 'GET', body, params, timeout = 30000, is
 
 export const api = {
   status: (options) => request('/api/status', { skipAuthRedirect: true, ...options }),
-  analyze: (image, options) =>
-    request('/api/analyze', { method: 'POST', body: { image }, ...options }),
+  analyze: (image, options = {}) => {
+    const { shell_color, shell_thickness, light_condition, ...requestOptions } = options || {}
+    const payload = { image }
+    if (shell_color) payload.shell_color = shell_color
+    if (shell_thickness) payload.shell_thickness = shell_thickness
+    if (light_condition) payload.light_condition = light_condition
+    return request('/api/analyze', { method: 'POST', body: payload, ...requestOptions })
+  },
   logs: (params, options) => request('/api/logs', { params, ...options }),
   archives: (params, options) => request('/api/archives', { params, ...options }),
   trash: (params, options) => request('/api/trash', { params, ...options }),

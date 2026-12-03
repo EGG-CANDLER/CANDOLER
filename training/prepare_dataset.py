@@ -28,6 +28,7 @@ from config import (
     YOLO_DATASET_DIR,
     day_folder_name,
 )
+from image_processing import preprocess_candling_image
 
 # Override root-relative dataset paths to follow the training/ folder.
 DATASET_DIR = TRAINING_DIR / "dataset"
@@ -103,25 +104,32 @@ def split_images(images: list[Path]) -> tuple[list[Path], list[Path]]:
     return shuffled[:train_count], shuffled[train_count:]
 
 
-def copy_unique(files: list[Path], dest_dir: Path) -> int:
+def copy_unique(files: list[Path], dest_dir: Path, *, preprocess: bool = False) -> int:
     dest_dir.mkdir(parents=True, exist_ok=True)
     copied = 0
     for source in files:
         dest = dest_dir / source.name
         if dest.exists():
             dest = dest_dir / f"{source.stem}_{copied}{source.suffix}"
-        shutil.copy2(source, dest)
+        if preprocess:
+            with Image.open(source) as im:
+                processed, _ = preprocess_candling_image(im.convert("RGB"))
+            save_kwargs = {"quality": 95} if dest.suffix.lower() in {".jpg", ".jpeg"} else {}
+            processed.save(dest, **save_kwargs)
+        else:
+            shutil.copy2(source, dest)
         copied += 1
     return copied
 
 
-def prepare_dataset() -> Path:
+def prepare_dataset(*, preprocess: bool = False) -> Path:
     print()
     print("==============================================")
     print(" PREPARING YOLO CLASSIFICATION DATASET")
     print("==============================================")
     print(f"Source dataset : {DATASET_DIR}")
     print(f"Output dataset : {YOLO_DATASET_DIR}")
+    print(f"Preprocess     : {'ON' if preprocess else 'OFF'}")
     print(f"Random seed    : {RANDOM_SEED}")
     print()
 
@@ -183,8 +191,8 @@ def prepare_dataset() -> Path:
             low_days.append((name, len(valid)))
 
         train_images, val_images = split_images(valid)
-        copied_train = copy_unique(train_images, train_root / name)
-        copied_val = copy_unique(val_images, val_root / name)
+        copied_train = copy_unique(train_images, train_root / name, preprocess=preprocess)
+        copied_val = copy_unique(val_images, val_root / name, preprocess=preprocess)
         total_train += copied_train
         total_val += copied_val
         print(f"         -> {copied_train} train / {copied_val} val")
@@ -229,4 +237,15 @@ def prepare_dataset() -> Path:
 
 
 if __name__ == "__main__":
-    prepare_dataset()
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Build Ultralytics classification train/val split from Day_1..Day_21."
+    )
+    parser.add_argument(
+        "--preprocess",
+        action="store_true",
+        help="Apply candling image preprocessing (ROI crop, denoise, CLAHE, normalization).",
+    )
+    args = parser.parse_args()
+    prepare_dataset(preprocess=args.preprocess)

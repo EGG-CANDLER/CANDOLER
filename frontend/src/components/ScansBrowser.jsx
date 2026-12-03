@@ -24,6 +24,7 @@ import gsap from 'gsap'
 import { useGSAP } from '@gsap/react'
 
 import { api } from '../lib/api'
+import { extractFactors, formatFactorLabel, formatLightBadgeText } from '../lib/factors'
 import ImageModal from './ImageModal'
 import { Alert, AlertDescription } from './ui/alert'
 import { Badge } from './ui/badge'
@@ -738,14 +739,40 @@ export default function ScansBrowser({ mode }) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {logs.map((item) => (
-                      <tr
-                        key={item.id}
-                        className="gsap-table-row hover:bg-accent/40 transition-colors"
-                      >
-                        <td className="px-4 py-3 font-semibold text-foreground">
-                          {item.predicted_day || '—'}
-                        </td>
+                    {logs.map((item) => {
+                      const factors = extractFactors(item)
+                      const lightText = formatLightBadgeText(factors)
+                      const hasFactorBadges =
+                        Boolean(lightText) ||
+                        factors.shell_color !== 'unknown' ||
+                        factors.shell_thickness !== 'unknown'
+                      return (
+                        <tr
+                          key={item.id}
+                          className="gsap-table-row hover:bg-accent/40 transition-colors"
+                        >
+                          <td className="px-4 py-3 font-semibold text-foreground">
+                            <div>{item.predicted_day || '—'}</div>
+                            {hasFactorBadges && (
+                              <div className="mt-1 flex flex-wrap gap-1 font-normal">
+                                {lightText && (
+                                  <Badge variant="outline" className="text-[10px] py-0 px-1.5">
+                                    {lightText}
+                                  </Badge>
+                                )}
+                                {factors.shell_color !== 'unknown' && (
+                                  <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                                    {formatFactorLabel(factors.shell_color)}
+                                  </Badge>
+                                )}
+                                {factors.shell_thickness !== 'unknown' && (
+                                  <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                                    {formatFactorLabel(factors.shell_thickness)}
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
+                          </td>
                         <td className="px-4 py-3 text-muted-foreground">
                           {item.stage || '—'}
                         </td>
@@ -840,14 +867,22 @@ export default function ScansBrowser({ mode }) {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
 
               {/* Mobile Stacked Card View (<640px) */}
               <div className="sm:hidden divide-y divide-border">
-                {logs.map((item) => (
+                {logs.map((item) => {
+                  const factors = extractFactors(item)
+                  const lightText = formatLightBadgeText(factors)
+                  const hasFactorBadges =
+                    Boolean(lightText) ||
+                    factors.shell_color !== 'unknown' ||
+                    factors.shell_thickness !== 'unknown'
+                  return (
                   <div
                     key={item.id}
                     className="p-3.5 space-y-2 hover:bg-accent/30 transition-colors"
@@ -867,6 +902,26 @@ export default function ScansBrowser({ mode }) {
                         {[item.date_display, item.time_display].filter(Boolean).join(' ')}
                       </span>
                     </div>
+
+                    {hasFactorBadges && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {lightText && (
+                          <Badge variant="outline" className="text-[10px] py-0 px-1.5">
+                            {lightText}
+                          </Badge>
+                        )}
+                        {factors.shell_color !== 'unknown' && (
+                          <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                            Shell: {formatFactorLabel(factors.shell_color)}
+                          </Badge>
+                        )}
+                        {factors.shell_thickness !== 'unknown' && (
+                          <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                            {formatFactorLabel(factors.shell_thickness)}
+                          </Badge>
+                        )}
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-end gap-2 pt-1 border-t border-border/50">
                       <Button
@@ -940,7 +995,8 @@ export default function ScansBrowser({ mode }) {
                       )}
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           )}

@@ -33,6 +33,8 @@ from PIL import Image, UnidentifiedImageError
 
 from config import (
     DARK_MEAN_THRESHOLD,
+    ENABLE_IMAGE_ENHANCEMENT,
+    LIGHT_OVEREXPOSED_PCT,
     MAX_IMAGE_BYTES,
     MAX_IMAGE_DIMENSION,
     MIN_CONFIDENCE,
@@ -40,6 +42,7 @@ from config import (
     MIN_IMAGE_WIDTH,
     MODEL_PATH,
 )
+from image_processing import analyze_image_factors, preprocess_candling_image
 from predict import (
     MODEL_MISSING_MESSAGE,
     ModelNotTrainedError,
@@ -277,6 +280,39 @@ def _service_headers(content_type: str = "application/json") -> dict:
     }
 
 
+_VALID_SHELL_COLORS = {"white", "brown", "dark_brown", "unknown"}
+_VALID_SHELL_THICKNESSES = {"thin", "normal", "thick", "unknown"}
+_VALID_LIGHT_INPUTS = {"auto", "low", "normal", "high"}
+
+# Cached schema compatibility flag for pre/post-migration 003 safety:
+# None = not yet checked, True = factor columns exist, False = missing (skip on insert).
+_FACTOR_COLUMNS_AVAILABLE: bool | None = None
+
+
+def _normalize_enum(value, allowed: set[str], default: str) -> str:
+    if not isinstance(value, str):
+        return default
+    cleaned = value.strip().lower().replace("-", "_").replace(" ", "_")
+    return cleaned if cleaned in allowed else default
+
+
+def _is_missing_column_error(error: Exception) -> bool:
+    """Return True if an HTTP/PostgREST error indicates an unknown/missing column."""
+    parts = [str(error)]
+    response = getattr(error, "response", None)
+    if response is not None:
+        try:
+            parts.append(response.text or "")
+        except Exception:
+            pass
+    haystack = " ".join(parts).lower()
+    if "pgrst204" in haystack or "42703" in haystack or "unknown column" in haystack:
+        return True
+    if "column" in haystack and ("does not exist" in haystack or "could not find" in haystack):
+        return True
+    return False
+
+
 def _insert_scan(row: dict) -> dict:
     _require_supabase()
     response = requests.post(
@@ -288,6 +324,28 @@ def _insert_scan(row: dict) -> dict:
     response.raise_for_status()
     data = response.json()
     return data[0] if data else row
+
+
+def _insert_scan_safe(base_row: dict, factor_fields: dict) -> dict:
+    """Insert egg_scans row with factor columns, falling back if migration 003 is not yet applied."""
+    global _FACTOR_COLUMNS_AVAILABLE
+
+    if _FACTOR_COLUMNS_AVAILABLE is False:
+        return _insert_scan(base_row)
+
+    try:
+        saved = _insert_scan({**base_row, **factor_fields})
+        _FACTOR_COLUMNS_AVAILABLE = True
+        return saved
+    except Exception as error:
+        if _is_missing_column_error(error):
+            _FACTOR_COLUMNS_AVAILABLE = False
+            app.logger.warning(
+                "egg_scans factor columns not found in database (migration 003 pending); "
+                "retrying insert without factor columns."
+            )
+            return _insert_scan(base_row)
+        raise
 
 
 def _get_scan(log_id: int) -> dict | None:
@@ -505,6 +563,52 @@ def _predict_from_bytes(jpeg_bytes: bytes) -> dict:
 # ------------------------------------------------------------------
 # Row formatting
 # ------------------------------------------------------------------
+def _build_factor_recommendations(
+    *,
+    image_metrics: dict,
+    shell_color: str,
+    shell_thickness: str,
+    light_input: str,
+    confidence_ratio: float,
+) -> list[str]:
+    """Generate advisory recommendations from candling factors without altering predictions."""
+    recs: list[str] = []
+    measured_light = image_metrics.get("light_condition", "optimal")
+    clipped_pct = float(image_metrics.get("clipped_pct") or 0.0)
+    is_overexposed = measured_light == "overexposed" or clipped_pct >= LIGHT_OVEREXPOSED_PCT
+
+    if measured_light == "low":
+        recs.append(
+            "Low candling light detected: use a stronger or closer candling light "
+            "aligned directly beneath the egg."
+        )
+    elif light_input == "low":
+        recs.append(
+            "Operator noted dim candling light: verify light alignment or increase "
+            "torch intensity if internal structures look faint."
+        )
+
+    if is_overexposed:
+        recs.append(
+            "Overexposed glare detected: excessive light can wash out blood vessels "
+            "and fine embryonic features; reduce light intensity or shade edge leakage."
+        )
+
+    if (shell_color in {"brown", "dark_brown"} or shell_thickness == "thick") and confidence_ratio < 0.75:
+        recs.append(
+            "Dense or dark eggshell can reduce light transmission and visibility; "
+            "verify with a higher-intensity candling light."
+        )
+
+    if shell_thickness == "thin" and (is_overexposed or light_input == "high"):
+        recs.append(
+            "Thin shell under strong light may cause light bleed and reduced contrast; "
+            "slightly lower candling light intensity."
+        )
+
+    return recs
+
+
 def _row_to_dict(row: dict) -> dict:
     created = row.get("created_at")
     date_s = time_s = date_d = time_d = ""
@@ -518,6 +622,13 @@ def _row_to_dict(row: dict) -> dict:
         except ValueError:
             pass
     stage = row.get("stage")
+    light_condition = row.get("light_condition")
+    light_intensity_score = row.get("light_intensity_score")
+    shell_color = row.get("shell_color") or "unknown"
+    shell_thickness = row.get("shell_thickness") or "unknown"
+    raw_metrics = row.get("image_metrics")
+    image_metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
+
     return {
         "id": row.get("id"),
         "image_url": row.get("image_url"),
@@ -531,6 +642,18 @@ def _row_to_dict(row: dict) -> dict:
         "is_archived": bool(row.get("is_archived")),
         "deleted_at": row.get("deleted_at"),
         "is_trashed": bool(row.get("deleted_at")),
+        "light_condition": light_condition,
+        "light_intensity_score": light_intensity_score,
+        "shell_color": shell_color,
+        "shell_thickness": shell_thickness,
+        "image_metrics": image_metrics,
+        "factors": {
+            "light_condition": light_condition,
+            "light_intensity_score": light_intensity_score,
+            "shell_color": shell_color,
+            "shell_thickness": shell_thickness,
+            "image_metrics": image_metrics,
+        },
         "created_at": row.get("created_at"),
         "date": date_s,
         "time": time_s,
@@ -606,6 +729,12 @@ def api_status():
 def api_analyze():
     """Validate + predict + upload to Storage + insert log — in ONE request."""
     payload = request.get_json(silent=True) or {}
+    shell_color = _normalize_enum(payload.get("shell_color"), _VALID_SHELL_COLORS, "unknown")
+    shell_thickness = _normalize_enum(
+        payload.get("shell_thickness"), _VALID_SHELL_THICKNESSES, "unknown"
+    )
+    light_input = _normalize_enum(payload.get("light_condition"), _VALID_LIGHT_INPUTS, "auto")
+
     try:
         image_bytes = decode_image_payload(payload.get("image"))
         rgb, quality_warnings = validate_image_bytes(image_bytes)
@@ -621,9 +750,28 @@ def api_analyze():
             }
         ), 409
 
-    jpeg_bytes = _to_jpeg(rgb)
+    # Always measure light/contrast factors on the raw validated image.
+    image_metrics = analyze_image_factors(rgb)
+    measured_light = image_metrics.get("light_condition", "optimal")
+    light_intensity_score = image_metrics.get("light_intensity_score")
+
+    original_jpeg_bytes = _to_jpeg(rgb)
+    if ENABLE_IMAGE_ENHANCEMENT:
+        inference_rgb, applied_steps = preprocess_candling_image(rgb)
+        inference_bytes = _to_jpeg(inference_rgb)
+    else:
+        applied_steps = []
+        inference_bytes = original_jpeg_bytes
+
+    image_metrics = {
+        **image_metrics,
+        "light_input": light_input,
+        "preprocessing_applied": applied_steps,
+        "enhancement_enabled": ENABLE_IMAGE_ENHANCEMENT,
+    }
+
     try:
-        prediction = _predict_from_bytes(jpeg_bytes)
+        prediction = _predict_from_bytes(inference_bytes)
     except ModelNotTrainedError as error:
         return jsonify(
             {"success": False, "code": "MODEL_NOT_TRAINED", "message": str(error)}
@@ -633,20 +781,35 @@ def api_analyze():
             {"success": False, "message": f"YOLO analysis failed: {error}"}
         ), 500
 
+    conf_raw = prediction.get("confidence_raw")
+    if conf_raw is None:
+        conf_raw = float(prediction.get("confidence") or 0.0) / 100.0
+    recommendations = _build_factor_recommendations(
+        image_metrics=image_metrics,
+        shell_color=shell_color,
+        shell_thickness=shell_thickness,
+        light_input=light_input,
+        confidence_ratio=float(conf_raw),
+    )
+
     # Low-confidence behaviour is preserved: prediction["status"] carries the
     # low-confidence message and prediction["low_confidence"] flags it.
     warnings = list(quality_warnings)
+    for rec in recommendations:
+        if rec not in warnings:
+            warnings.append(rec)
     warning_text = " ".join(warnings) if warnings else None
     if prediction.get("low_confidence"):
         low_msg = prediction.get("status") or "Low confidence"
         warning_text = f"{warning_text} {low_msg}" if warning_text else low_msg
 
+    # Always upload the ORIGINAL validated JPEG, never the enhanced copy.
     try:
-        image_url = upload_to_storage(jpeg_bytes, prediction.get("predicted_day"))
+        image_url = upload_to_storage(original_jpeg_bytes, prediction.get("predicted_day"))
     except Exception as error:
         return jsonify({"success": False, "message": f"Image upload failed: {error}"}), 502
 
-    row = {
+    base_row = {
         "user_id": _current_user_id(),
         "image_url": image_url,
         "predicted_day": prediction.get("predicted_day"),
@@ -657,13 +820,27 @@ def api_analyze():
         "warning": warning_text,
         "is_archived": False,
     }
+    factor_fields = {
+        "light_condition": measured_light,
+        "light_intensity_score": light_intensity_score,
+        "shell_color": shell_color,
+        "shell_thickness": shell_thickness,
+        "image_metrics": image_metrics,
+    }
     try:
-        saved = _insert_scan(row)
+        saved = _insert_scan_safe(base_row, factor_fields)
     except Exception as error:
         return jsonify(
             {"success": False, "message": f"Database save failed: {error}"}
         ), 502
 
+    factors_payload = {
+        "light_condition": measured_light,
+        "light_intensity_score": light_intensity_score,
+        "shell_color": shell_color,
+        "shell_thickness": shell_thickness,
+        "image_metrics": image_metrics,
+    }
     log = _row_to_dict(saved)
     return jsonify(
         {
@@ -681,6 +858,13 @@ def api_analyze():
             "status": prediction.get("status"),
             "warnings": warnings,
             "warning": warning_text,
+            "recommendations": recommendations,
+            "factors": factors_payload,
+            "light_condition": measured_light,
+            "light_intensity_score": light_intensity_score,
+            "shell_color": shell_color,
+            "shell_thickness": shell_thickness,
+            "image_metrics": image_metrics,
             "image_url": image_url,
             "date": log["date"],
             "time": log["time"],

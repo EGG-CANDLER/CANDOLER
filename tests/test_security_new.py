@@ -48,6 +48,7 @@ def client(monkeypatch):
     monkeypatch.setattr(app_module, "SUPABASE_JWT_SECRET", TEST_SECRET)
     monkeypatch.setattr(app_module, "SUPABASE_URL", "https://test.supabase.co")
     monkeypatch.setattr(app_module, "SUPABASE_SERVICE_KEY", "service-key")
+    monkeypatch.setattr(app_module, "_FACTOR_COLUMNS_AVAILABLE", None)
     app_module.app.config["TESTING"] = True
     return app_module.app.test_client()
 
@@ -268,3 +269,27 @@ class TestRateLimiting:
         data = resp2.get_json()
         assert data["success"] is False
         assert "message" in data
+
+
+def test_factor_inputs_sanitized_against_non_string_and_unexpected_values(client, monkeypatch, valid_headers):
+    _mock_predict(monkeypatch)
+    image = Image.new("RGB", (128, 128), (200, 200, 200))
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    resp = client.post(
+        "/api/analyze",
+        json={
+            "image": "data:image/jpeg;base64," + b64,
+            "shell_color": ["<script>alert(1)</script>"],
+            "shell_thickness": 999,
+            "light_condition": {"inject": True},
+        },
+        headers=valid_headers,
+    )
+    assert resp.status_code == 200
+    factors = resp.get_json()["factors"]
+    assert factors["shell_color"] == "unknown"
+    assert factors["shell_thickness"] == "unknown"
+    assert factors["image_metrics"]["light_input"] == "auto"
