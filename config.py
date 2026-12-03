@@ -42,6 +42,22 @@ MIN_IMAGE_HEIGHT = 64
 DARK_MEAN_THRESHOLD = 18.0
 LOW_PIXEL_COUNT_THRESHOLD = 100
 
+# Image factor analysis & optional enhancement (default false until model is retrained on enhanced images)
+ENABLE_IMAGE_ENHANCEMENT = os.environ.get("ENABLE_IMAGE_ENHANCEMENT", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+try:
+    LIGHT_LOW_LUMINANCE = float(os.environ.get("LIGHT_LOW_LUMINANCE", "50.0"))
+except (TypeError, ValueError):
+    LIGHT_LOW_LUMINANCE = 50.0
+try:
+    LIGHT_OVEREXPOSED_PCT = float(os.environ.get("LIGHT_OVEREXPOSED_PCT", "15.0"))
+except (TypeError, ValueError):
+    LIGHT_OVEREXPOSED_PCT = 15.0
+
 # Maximum allowed image size (configurable via env vars)
 try:
     MAX_IMAGE_BYTES = int(os.environ.get("MAX_IMAGE_BYTES", "5242880"))  # 5 MB default
