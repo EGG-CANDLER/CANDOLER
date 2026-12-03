@@ -17,7 +17,18 @@ create table if not exists public.egg_scans (
     warning         text,
     is_archived     boolean not null default false,
     deleted_at      timestamptz default null,
-    created_at      timestamptz not null default now()
+    light_condition text default null,
+    light_intensity_score double precision default null,
+    shell_color     text not null default 'unknown',
+    shell_thickness text not null default 'unknown',
+    image_metrics   jsonb not null default '{}'::jsonb,
+    created_at      timestamptz not null default now(),
+    constraint egg_scans_shell_color_check
+        check (shell_color in ('white', 'brown', 'dark_brown', 'unknown')),
+    constraint egg_scans_shell_thickness_check
+        check (shell_thickness in ('thin', 'normal', 'thick', 'unknown')),
+    constraint egg_scans_light_condition_check
+        check (light_condition is null or light_condition in ('low', 'optimal', 'overexposed'))
 );
 
 -- ---------- required indexes ----------
