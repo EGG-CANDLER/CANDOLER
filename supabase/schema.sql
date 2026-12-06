@@ -22,6 +22,7 @@ create table if not exists public.egg_scans (
     shell_color     text not null default 'unknown',
     shell_thickness text not null default 'unknown',
     image_metrics   jsonb not null default '{}'::jsonb,
+    detections      jsonb default null,
     created_at      timestamptz not null default now(),
     constraint egg_scans_shell_color_check
         check (shell_color in ('white', 'brown', 'dark_brown', 'unknown')),
