@@ -30,7 +30,7 @@ export function AuthProvider({ children }) {
         .from('profiles')
         .select('id, email, full_name, avatar_url, created_at')
         .eq('id', userId)
-        .single()
+        .maybeSingle()
       if (error) {
         // Profile row may not exist yet (trigger hasn't fired); not fatal
         console.warn('Profile fetch warning:', error.message)

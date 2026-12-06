@@ -58,7 +58,7 @@ ENABLE_AI_ANNOTATION = os.environ.get("ENABLE_AI_ANNOTATION", "false").strip().l
     "on",
 }
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 ANNOTATE_RATE_LIMIT = os.environ.get("ANNOTATE_RATE_LIMIT", "10/minute").strip() or "10/minute"
 try:
     LIGHT_LOW_LUMINANCE = float(os.environ.get("LIGHT_LOW_LUMINANCE", "50.0"))

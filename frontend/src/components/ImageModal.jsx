@@ -43,6 +43,9 @@ export default function ImageModal({ item, onClose, annotationEnabled = false, o
     setAnnotationUnavailable(false)
     try {
       const res = await api.annotate(item.id)
+      if (res?.warning) {
+        console.warn('Annotation status:', res.warning)
+      }
       const boxes = Array.isArray(res?.detections) ? res.detections : []
       setDetections(boxes)
       if (boxes.length > 0) {
@@ -50,7 +53,8 @@ export default function ImageModal({ item, onClose, annotationEnabled = false, o
       } else {
         setAnnotationUnavailable(true)
       }
-    } catch {
+    } catch (err) {
+      console.warn('Annotation request failed:', err?.message || err)
       setAnnotationUnavailable(true)
     } finally {
       setAnnotating(false)

@@ -7,7 +7,7 @@ CANDOLER includes an optional **AI-assisted visual annotation overlay** that ask
 ## What It Does
 
 1. After `POST /api/analyze` completes and displays the YOLO Day 1–21 classification, the dashboard optionally calls `POST /api/annotate` in the background (only when `ENABLE_AI_ANNOTATION=true` and `GEMINI_API_KEY` is configured).
-2. The Flask backend fetches the **original** stored JPEG from Supabase Storage (never a CLAHE-enhanced image), downscales a copy to at most `1024px` to stay within Render's 512 MB free-tier memory budget, and sends it to Gemini's `generateContent` REST endpoint using structured JSON output.
+2. The Flask backend fetches the **original** stored JPEG from Supabase Storage (never a CLAHE-enhanced image), downscales a copy to at most `1024px` to stay within Render's 512 MB free-tier memory budget, and sends it to Gemini's `generateContent` REST endpoint (`gemini-3.5-flash-lite` by default) using structured JSON output.
 3. Gemini returns `[ymin, xmin, ymax, xmax]` coordinates on a `0–1000` scale, which `annotation_service.py` validates, clamps, and normalizes to `0–1` `{ x, y, w, h }` boxes.
 4. No annotated image file is ever generated or stored — boxes are drawn client-side as an SVG overlay in `AnnotatedImage.jsx`, and the normalized JSON boxes are optionally cached in `egg_scans.detections`.
 5. If Gemini is unavailable, times out, rate-limits, or returns invalid output, the app degrades gracefully: YOLO predictions remain unaffected and the UI displays a quiet `Annotation unavailable` note.
@@ -27,7 +27,7 @@ CANDOLER includes an optional **AI-assisted visual annotation overlay** that ask
 |---|---|---|
 | `ENABLE_AI_ANNOTATION` | `false` | Master feature flag (`true`/`false`). Must be `true` to enable `/api/annotate` and UI controls. |
 | `GEMINI_API_KEY` | `""` (empty) | Server-side Google Gemini API key. **Never** set this in frontend `VITE_*` variables. |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model ID used with `v1beta/models/<model>:generateContent`. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model ID used with `v1beta/models/<model>:generateContent`. |
 | `ANNOTATE_RATE_LIMIT` | `10/minute` | Per-user rate limit on `POST /api/annotate` via Flask-Limiter (`memory://`). |
 
 ### How to Enable / Disable
