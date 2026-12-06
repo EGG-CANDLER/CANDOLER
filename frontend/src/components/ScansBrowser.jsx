@@ -76,6 +76,22 @@ export default function ScansBrowser({ mode }) {
   const [busyId, setBusyId] = React.useState(null)
   const [itemToDelete, setItemToDelete] = React.useState(null)
   const [deletingPermanent, setDeletingPermanent] = React.useState(false)
+  const [annotationEnabled, setAnnotationEnabled] = React.useState(false)
+
+  React.useEffect(() => {
+    let mounted = true
+    api
+      .status()
+      .then((res) => {
+        if (mounted) setAnnotationEnabled(Boolean(res?.annotation_enabled))
+      })
+      .catch(() => {
+        if (mounted) setAnnotationEnabled(false)
+      })
+    return () => {
+      mounted = false
+    }
+  }, [])
 
   // Customizable KPI widgets (saved in localStorage)
   const [selectedKpis, setSelectedKpis] = React.useState(() => {
@@ -1095,6 +1111,18 @@ export default function ScansBrowser({ mode }) {
       <ImageModal
         isOpen={Boolean(modalItem)}
         item={modalItem}
+        annotationEnabled={annotationEnabled}
+        onItemUpdated={(updated) => {
+          setModalItem(updated)
+          setData((prev) =>
+            prev?.logs
+              ? {
+                  ...prev,
+                  logs: prev.logs.map((row) => (row.id === updated.id ? updated : row)),
+                }
+              : prev,
+          )
+        }}
         onClose={() => setModalItem(null)}
       />
     </div>

@@ -119,6 +119,12 @@ export const api = {
     if (light_condition) payload.light_condition = light_condition
     return request('/api/analyze', { method: 'POST', body: payload, ...requestOptions })
   },
+  annotate: (scanId, options = {}) => {
+    const { force, ...requestOptions } = options || {}
+    const body = { scan_id: scanId }
+    if (force !== undefined) body.force = Boolean(force)
+    return request('/api/annotate', { method: 'POST', body, ...requestOptions })
+  },
   logs: (params, options) => request('/api/logs', { params, ...options }),
   archives: (params, options) => request('/api/archives', { params, ...options }),
   trash: (params, options) => request('/api/trash', { params, ...options }),

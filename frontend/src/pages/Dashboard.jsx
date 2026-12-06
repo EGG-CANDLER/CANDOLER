@@ -20,6 +20,7 @@ import gsap from 'gsap'
 import { useGSAP } from '@gsap/react'
 
 import { api } from '../lib/api'
+import AnnotatedImage from '../components/AnnotatedImage'
 import {
   LIGHT_INPUT_OPTIONS,
   SHELL_COLOR_OPTIONS,
@@ -65,6 +66,10 @@ export default function Dashboard() {
   const [result, setResult] = React.useState(null)
   const [analyzing, setAnalyzing] = React.useState(false)
   const [error, setError] = React.useState('')
+  const [annotating, setAnnotating] = React.useState(false)
+  const [detections, setDetections] = React.useState(null)
+  const [annotationUnavailable, setAnnotationUnavailable] = React.useState(false)
+  const annotateReqRef = React.useRef(0)
 
   const [conditionsOpen, setConditionsOpen] = React.useState(false)
   const [candlingConditions, setCandlingConditions] = React.useState(() => {
@@ -228,11 +233,17 @@ export default function Dashboard() {
     }
   }
 
+  const annotationEnabled = Boolean(modelStatus?.annotation_enabled)
+
   async function analyze(dataUrl) {
     if (!dataUrl) return
     setPreview(dataUrl)
     setResult(null)
     setError('')
+    setDetections(null)
+    setAnnotating(false)
+    setAnnotationUnavailable(false)
+    annotateReqRef.current += 1
     setAnalyzing(true)
     try {
       const res = await api.analyze(dataUrl, {
@@ -241,6 +252,31 @@ export default function Dashboard() {
         light_condition: candlingConditions.light_condition,
       })
       setResult(res)
+
+      if (annotationEnabled && res?.id) {
+        const reqId = annotateReqRef.current
+        setAnnotating(true)
+        api
+          .annotate(res.id)
+          .then((ann) => {
+            if (annotateReqRef.current !== reqId) return
+            const boxes = Array.isArray(ann?.detections) ? ann.detections : []
+            setDetections(boxes)
+            if (!boxes.length) {
+              setAnnotationUnavailable(true)
+            }
+          })
+          .catch(() => {
+            if (annotateReqRef.current !== reqId) return
+            setDetections([])
+            setAnnotationUnavailable(true)
+          })
+          .finally(() => {
+            if (annotateReqRef.current === reqId) {
+              setAnnotating(false)
+            }
+          })
+      }
     } catch (err) {
       const msg = (err && err.message) || 'Analysis failed.'
       setError(`Analysis failed: ${msg}. Try again.`)
@@ -786,7 +822,7 @@ export default function Dashboard() {
                       <span className="text-muted-foreground">Timestamp</span>
                       <span className="font-mono text-foreground">{dateLabel}</span>
                     </div>
-                    {preview && (
+                    {preview && !(annotationEnabled && result) && (
                       <div className="p-2.5 flex items-center justify-between">
                         <span className="text-muted-foreground">Captured Image</span>
                         <img
@@ -797,6 +833,23 @@ export default function Dashboard() {
                       </div>
                     )}
                   </div>
+
+                  {annotationEnabled && result && (result.image_url || preview) && (
+                    <div className="space-y-1.5">
+                      <AnnotatedImage
+                        src={result.image_url || preview}
+                        alt="Analyzed candled egg"
+                        detections={detections || []}
+                        disclaimer="AI-assisted visual overlay"
+                      />
+                      {annotating && (
+                        <p className="text-[11px] text-muted-foreground">Annotating…</p>
+                      )}
+                      {!annotating && annotationUnavailable && (
+                        <p className="text-[11px] text-muted-foreground">Annotation unavailable</p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </CardContent>

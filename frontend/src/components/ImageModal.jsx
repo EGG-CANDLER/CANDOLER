@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Sparkles } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
@@ -7,9 +8,23 @@ import {
   DialogTitle,
 } from './ui/dialog'
 import { Badge } from './ui/badge'
+import { Button } from './ui/button'
+import AnnotatedImage from './AnnotatedImage'
+import { api } from '../lib/api'
 import { extractFactors, formatFactorLabel } from '../lib/factors'
 
-export default function ImageModal({ item, onClose }) {
+export default function ImageModal({ item, onClose, annotationEnabled = false, onItemUpdated }) {
+  const [detections, setDetections] = React.useState([])
+  const [annotating, setAnnotating] = React.useState(false)
+  const [annotationUnavailable, setAnnotationUnavailable] = React.useState(false)
+
+  React.useEffect(() => {
+    const initial = Array.isArray(item?.detections) ? item.detections : []
+    setDetections(initial)
+    setAnnotating(false)
+    setAnnotationUnavailable(false)
+  }, [item?.id, item?.detections])
+
   if (!item) return null
 
   const factors = extractFactors(item)
@@ -21,6 +36,26 @@ export default function ImageModal({ item, onClose }) {
   const preprocessingApplied = Array.isArray(metrics.preprocessing_applied)
     ? metrics.preprocessing_applied
     : []
+
+  async function handleAnnotateScan() {
+    if (!item?.id || annotating) return
+    setAnnotating(true)
+    setAnnotationUnavailable(false)
+    try {
+      const res = await api.annotate(item.id)
+      const boxes = Array.isArray(res?.detections) ? res.detections : []
+      setDetections(boxes)
+      if (boxes.length > 0) {
+        onItemUpdated?.({ ...item, detections: boxes })
+      } else {
+        setAnnotationUnavailable(true)
+      }
+    } catch {
+      setAnnotationUnavailable(true)
+    } finally {
+      setAnnotating(false)
+    }
+  }
 
   return (
     <Dialog open={Boolean(item)} onOpenChange={(open) => !open && onClose()}>
@@ -37,13 +72,42 @@ export default function ImageModal({ item, onClose }) {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-black/90 flex items-center justify-center">
-          <img
-            src={item.image_url}
-            alt={`Egg ${item.id}`}
-            className="h-full w-full object-contain"
-          />
-        </div>
+        {annotationEnabled ? (
+          <div className="space-y-2">
+            <AnnotatedImage
+              src={item.image_url}
+              alt={`Egg ${item.id}`}
+              detections={detections}
+              disclaimer="AI-assisted visual overlay"
+            />
+            {detections.length === 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={handleAnnotateScan}
+                  disabled={annotating}
+                  className="gap-1.5"
+                >
+                  <Sparkles className="size-3" />
+                  {annotating ? 'Annotating…' : 'Annotate this scan'}
+                </Button>
+                {annotationUnavailable && (
+                  <span className="text-[11px] text-muted-foreground">Annotation unavailable</span>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-black/90 flex items-center justify-center">
+            <img
+              src={item.image_url}
+              alt={`Egg ${item.id}`}
+              className="h-full w-full object-contain"
+            />
+          </div>
+        )}
 
         {/* Candling Factors & Image Metrics */}
         <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2.5 text-xs">
