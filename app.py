@@ -32,8 +32,11 @@ from flask_limiter.util import get_remote_address
 from PIL import Image, UnidentifiedImageError
 
 from config import (
+    ANNOTATE_RATE_LIMIT,
     DARK_MEAN_THRESHOLD,
+    ENABLE_AI_ANNOTATION,
     ENABLE_IMAGE_ENHANCEMENT,
+    GEMINI_API_KEY,
     LIGHT_OVEREXPOSED_PCT,
     MAX_IMAGE_BYTES,
     MAX_IMAGE_DIMENSION,
@@ -42,6 +45,7 @@ from config import (
     MIN_IMAGE_WIDTH,
     MODEL_PATH,
 )
+from annotation_service import annotate_egg_image, annotate_egg_image_with_status
 from image_processing import analyze_image_factors, preprocess_candling_image
 from predict import (
     MODEL_MISSING_MESSAGE,
@@ -288,6 +292,17 @@ _VALID_LIGHT_INPUTS = {"auto", "low", "normal", "high"}
 # None = not yet checked, True = factor columns exist, False = missing (skip on insert).
 _FACTOR_COLUMNS_AVAILABLE: bool | None = None
 
+# Cached schema compatibility flag for pre/post-migration 004 safety:
+# None = not yet checked, True = detections column exists, False = missing (skip on update).
+_DETECTIONS_COLUMN_AVAILABLE: bool | None = None
+
+ANNOTATION_DISCLAIMER = "AI-assisted visual overlay, not a trained detection model"
+_DEFAULT_ANNOTATE_EGG_IMAGE = annotate_egg_image
+
+
+def _annotation_enabled() -> bool:
+    return bool(ENABLE_AI_ANNOTATION and (GEMINI_API_KEY or "").strip())
+
 
 def _normalize_enum(value, allowed: set[str], default: str) -> str:
     if not isinstance(value, str):
@@ -378,6 +393,36 @@ def _update_scan(log_id: int, patch: dict) -> dict | None:
     response.raise_for_status()
     data = response.json()
     return data[0] if data else None
+
+
+def _save_scan_detections_safe(scan_id: int, detections: list[dict]) -> bool:
+    """Persist detections to egg_scans.detections, skipping cleanly if migration 004 is pending."""
+    global _DETECTIONS_COLUMN_AVAILABLE
+
+    if _DETECTIONS_COLUMN_AVAILABLE is False:
+        return False
+
+    try:
+        _update_scan(scan_id, {"detections": detections})
+        _DETECTIONS_COLUMN_AVAILABLE = True
+        return True
+    except Exception as error:
+        if _is_missing_column_error(error):
+            _DETECTIONS_COLUMN_AVAILABLE = False
+            app.logger.warning(
+                "egg_scans.detections column not found in database (migration 004 pending); "
+                "skipping annotation persistence."
+            )
+            return False
+        app.logger.warning(f"Failed to persist detections for scan {scan_id}: {error}")
+        return False
+
+
+def _run_annotation(image_bytes: bytes) -> tuple[list[dict], str | None]:
+    if annotate_egg_image is _DEFAULT_ANNOTATE_EGG_IMAGE:
+        return annotate_egg_image_with_status(image_bytes, api_key=GEMINI_API_KEY)
+    detections = annotate_egg_image(image_bytes)
+    return (detections if isinstance(detections, list) else []), None
 
 
 def _delete_scan(log_id: int) -> bool:
@@ -628,6 +673,8 @@ def _row_to_dict(row: dict) -> dict:
     shell_thickness = row.get("shell_thickness") or "unknown"
     raw_metrics = row.get("image_metrics")
     image_metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
+    raw_detections = row.get("detections")
+    detections = raw_detections if isinstance(raw_detections, list) else None
 
     return {
         "id": row.get("id"),
@@ -647,6 +694,7 @@ def _row_to_dict(row: dict) -> dict:
         "shell_color": shell_color,
         "shell_thickness": shell_thickness,
         "image_metrics": image_metrics,
+        "detections": detections,
         "factors": {
             "light_condition": light_condition,
             "light_intensity_score": light_intensity_score,
@@ -674,6 +722,7 @@ def home():
             "endpoints": [
                 "/api/status",
                 "/api/analyze",
+                "/api/annotate",
                 "/api/logs",
                 "/api/logs/<id>",
                 "/api/logs/<id>/archive",
@@ -718,9 +767,105 @@ def api_status():
             "model_message": None if model_is_ready() else MODEL_MISSING_MESSAGE,
             "min_confidence": MIN_CONFIDENCE,
             "supabase_configured": _supabase_configured(),
+            "annotation_enabled": _annotation_enabled(),
             "user": user,
         }
     )
+
+
+@app.post("/api/annotate")
+@auth_required
+@limiter.limit(lambda: ANNOTATE_RATE_LIMIT)
+def api_annotate():
+    """Run optional AI-assisted visual region annotation on a saved scan image."""
+    if not _annotation_enabled():
+        return jsonify(
+            {
+                "success": False,
+                "code": "ANNOTATION_DISABLED",
+                "message": "AI annotation is disabled or not configured.",
+            }
+        ), 503
+
+    payload = request.get_json(silent=True) or {}
+    raw_scan_id = payload.get("scan_id")
+    if isinstance(raw_scan_id, bool):
+        return jsonify({"success": False, "message": "Invalid scan_id."}), 400
+    try:
+        scan_id = int(raw_scan_id)
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "message": "scan_id is required."}), 400
+    if scan_id <= 0:
+        return jsonify({"success": False, "message": "Invalid scan_id."}), 400
+
+    force = bool(payload.get("force"))
+
+    try:
+        row = _get_scan(scan_id)
+    except Exception as error:
+        return jsonify({"success": False, "message": f"Database error: {error}"}), 502
+    if row is None:
+        return jsonify({"success": False, "message": "Scan not found"}), 404
+
+    existing = row.get("detections")
+    if not force and isinstance(existing, list) and len(existing) > 0:
+        return jsonify(
+            {
+                "success": True,
+                "scan_id": scan_id,
+                "detections": existing,
+                "source": "gemini",
+                "cached": True,
+                "disclaimer": ANNOTATION_DISCLAIMER,
+            }
+        )
+
+    image_url = row.get("image_url")
+    if not image_url:
+        return jsonify(
+            {
+                "success": True,
+                "scan_id": scan_id,
+                "detections": [],
+                "source": "gemini",
+                "disclaimer": ANNOTATION_DISCLAIMER,
+                "warning": "Stored scan image URL is missing.",
+            }
+        )
+
+    try:
+        img_resp = requests.get(image_url, timeout=15)
+        img_resp.raise_for_status()
+        image_bytes = img_resp.content
+    except Exception as error:
+        app.logger.warning(f"Failed to fetch scan {scan_id} image for annotation: {error}")
+        return jsonify(
+            {
+                "success": True,
+                "scan_id": scan_id,
+                "detections": [],
+                "source": "gemini",
+                "disclaimer": ANNOTATION_DISCLAIMER,
+                "warning": "Could not load stored scan image for annotation.",
+            }
+        )
+
+    detections, warning = _run_annotation(image_bytes)
+    persisted = False
+    if warning is None:
+        persisted = _save_scan_detections_safe(scan_id, detections)
+
+    response_payload = {
+        "success": True,
+        "scan_id": scan_id,
+        "detections": detections,
+        "source": "gemini",
+        "disclaimer": ANNOTATION_DISCLAIMER,
+        "persisted": persisted,
+    }
+    if warning:
+        response_payload["warning"] = warning
+    return jsonify(response_payload)
 
 
 @app.post("/api/analyze")

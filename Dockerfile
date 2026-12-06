@@ -20,7 +20,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Application code + trained model (training/ is intentionally NOT deployed).
-COPY app.py predict.py config.py stage_mapping.py image_processing.py ./
+COPY app.py predict.py config.py stage_mapping.py image_processing.py annotation_service.py ./
 COPY models/ ./models/
 
 EXPOSE 8000

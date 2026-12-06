@@ -49,6 +49,17 @@ ENABLE_IMAGE_ENHANCEMENT = os.environ.get("ENABLE_IMAGE_ENHANCEMENT", "false").s
     "yes",
     "on",
 }
+
+# Optional AI-assisted annotation overlay via Gemini API (disabled by default)
+ENABLE_AI_ANNOTATION = os.environ.get("ENABLE_AI_ANNOTATION", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+ANNOTATE_RATE_LIMIT = os.environ.get("ANNOTATE_RATE_LIMIT", "10/minute").strip() or "10/minute"
 try:
     LIGHT_LOW_LUMINANCE = float(os.environ.get("LIGHT_LOW_LUMINANCE", "50.0"))
 except (TypeError, ValueError):
