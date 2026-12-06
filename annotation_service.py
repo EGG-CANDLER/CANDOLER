@@ -91,7 +91,7 @@ def _resolve_model(model: str | None = None) -> str:
     env_val = os.environ.get("GEMINI_MODEL")
     if env_val is not None and env_val.strip():
         return env_val.strip()
-    return (getattr(config, "GEMINI_MODEL", "") or "gemini-3.8-flash").strip()
+    return (getattr(config, "GEMINI_MODEL", "") or "gemini-3.5-flash-lite").strip()
 
 
 def _prepare_downscaled_jpeg(jpeg_bytes: bytes) -> bytes:

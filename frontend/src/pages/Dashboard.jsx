@@ -260,14 +260,18 @@ export default function Dashboard() {
           .annotate(res.id)
           .then((ann) => {
             if (annotateReqRef.current !== reqId) return
+            if (ann?.warning) {
+              console.warn('Annotation status:', ann.warning)
+            }
             const boxes = Array.isArray(ann?.detections) ? ann.detections : []
             setDetections(boxes)
             if (!boxes.length) {
               setAnnotationUnavailable(true)
             }
           })
-          .catch(() => {
+          .catch((annErr) => {
             if (annotateReqRef.current !== reqId) return
+            console.warn('Annotation request failed:', annErr?.message || annErr)
             setDetections([])
             setAnnotationUnavailable(true)
           })
